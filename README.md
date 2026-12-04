@@ -1,10 +1,4 @@
-# AirSync Lab 0.2 — phone-first
-Independent prototype inspired by AirSync. Original AI VTuber main branch unchanged.
-## Phone transfer
-Install same phone APK on both Android 10+ devices with Google Play services. Enable Bluetooth and Wi-Fi; no shared router or internet is required by Nearby Connections design. Choose any local file (up to 100 MB) or share one file from another app. On receiver tap Ready to receive, on sender Find receiver. Confirm matching pairing digits. Tap Send file then Receive file; the camera gestures can invoke the same actions but are optional. Verify SHA-256 and size on receipt before publishing and acknowledging. Images saved in Pictures/AirSync; other files in Download/AirSync. Keep both apps visible. No automatic file opening.
-## Wear OS
-Existing remote buttons retained, but phone build no longer assembles watch APK. Physical gesture sensors and watch notifications not implemented.
-## Build
-CI builds phone only on airsync-lab, runs GestureGate and FileCheck Java tests, uploads AirSync-Phone-APK. Uses the runner's preinstalled SDK tools, avoiding obsolete tools package installation.
-## Limitations
-No direct gesture from arbitrary Gallery, background camera, persistent pairing or auto reconnect. No device tests performed; offline transport depends on Play services/device permissions. One file per transfer, 100 MB limit, 3-minute timeout. Prototype not production-ready. Debug signing keys can vary between CI runs.
+# AirSync Lab 0.3
+Phone-first prototype. Both phones must run the same version, have Bluetooth and Wi-Fi enabled, Google Play services and nearby permissions. No shared router or internet required by design.
+Open app on both phones. Camera starts after permission, no camera preview. Idle device advertises automatically. Select local file or Share to AirSync from Gallery, then app searches automatically. Confirm matching pairing code on both phones. Hold closed fist to offer selected file; receiver holds open palm to request it. Contextual tap fallback. After connection both directions supported one transfer at a time. 100 MB maximum, verified SHA-256 and receiver ACK. Images in Pictures/AirSync, others in Download/AirSync.
+Not supported: direct access to arbitrary Gallery without sharing, background camera, persistent pairing. Keep app visible; no real-device verification yet. Wear OS code retained but not built. Debug signing keys may differ across CI runs.

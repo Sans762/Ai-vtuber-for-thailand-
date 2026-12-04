@@ -40,31 +40,48 @@ public class PhoneActivity extends ComponentActivity implements MessageClient.On
  private ConnectionsClient nearby; private Uri selected, held; private String peer, pending; private boolean sender, offered, incomingOffer, receiving;
  private final Map<Long,Payload> incoming=new HashMap<>(); private long outgoing=-1;
  private GestureRecognizer recognizer; private ProcessCameraProvider provider; private long lastFrame;
- private boolean started, cameraStarting;
+ private boolean started, cameraStarting, active, queuedGrab, setupRequested; private TextView poseLabel, connectionLabel; private LinearLayout canvas; private Button fallback; private boolean permissionAsked; private boolean cameraFailed;
  @Override public void onCreate(Bundle b){super.onCreate(b);
   nearby=Nearby.getConnectionsClient(this);
-  LinearLayout root=new LinearLayout(this);root.setOrientation(1);root.setPadding(24,24,24,24);
-  ScrollView scroll=new ScrollView(this);scroll.addView(root);setContentView(scroll);
-  TextView title=new TextView(this);title.setText("AirSync Lab");title.setTextSize(26);root.addView(title);
-  status=new TextView(this);status.setText("เปิด Bluetooth และ Wi-Fi ทั้งสองเครื่อง ไม่ต้องต่อเราเตอร์");root.addView(status);
-  photo=new ImageView(this);photo.setAdjustViewBounds(true);photo.setScaleType(ImageView.ScaleType.FIT_CENTER);root.addView(photo,new LinearLayout.LayoutParams(-1,420));
-  fileLabel=new TextView(this);fileLabel.setText("ยังไม่ได้เลือกไฟล์");root.addView(fileLabel);
-  button(root,"เลือกรูปหรือไฟล์",()->{Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,2);});
-  button(root,"เครื่องส่ง / Find receiver",()->begin(true));button(root,"เครื่องรับ / Ready to receive",()->begin(false));
-  button(root,"เปิดกล้องตรวจจับมือ (ไม่บังคับ)",()->{if(checkSelfPermission(Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED)startCamera();else requestPermissions(new String[]{Manifest.permission.CAMERA},3);});
-  preview=new PreviewView(this);root.addView(preview,new LinearLayout.LayoutParams(-1,350));
-  button(root,"ส่งไฟล์ / หยิบ",()->gesture(GestureGate.Event.GRAB));button(root,"รับไฟล์ / ปล่อย",()->gesture(GestureGate.Event.RELEASE));
-  button(root,"ยกเลิกการเชื่อมต่อ",()->reset("ยกเลิกแล้ว"));
+  getWindow().setStatusBarColor(Color.TRANSPARENT);getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE|View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN|View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);getWindow().setNavigationBarColor(Color.rgb(11,16,27));
+  LinearLayout root=new LinearLayout(this);root.setOrientation(1);root.setBackgroundColor(Color.rgb(11,16,27));
+  root.setOnApplyWindowInsetsListener((v,insets)->{int top,bottom,left,right;if(Build.VERSION.SDK_INT>=30){android.graphics.Insets i=insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());top=i.top;bottom=i.bottom;left=i.left;right=i.right;}else{top=insets.getSystemWindowInsetTop();bottom=insets.getSystemWindowInsetBottom();left=insets.getSystemWindowInsetLeft();right=insets.getSystemWindowInsetRight();}v.setPadding(left+dp(20),top+dp(12),right+dp(20),bottom+dp(12));return WindowInsets.CONSUMED;});
+  setContentView(root);root.requestApplyInsets();getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+  LinearLayout header=new LinearLayout(this);header.setGravity(Gravity.CENTER_VERTICAL);root.addView(header,new LinearLayout.LayoutParams(-1,dp(52)));
+  TextView title=label("AirSync",29,0xfff5f7ff);title.setTypeface(null,android.graphics.Typeface.BOLD);header.addView(title,new LinearLayout.LayoutParams(0,-2,1));
+  TextView settings=label("⚙",25,0xffb6c5e2);settings.setGravity(Gravity.CENTER);settings.setContentDescription("ตั้งค่า");header.addView(settings,new LinearLayout.LayoutParams(dp(48),dp(48)));settings.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("AirSync").setItems(new String[]{"เชื่อมต่อใหม่","เปิดสิทธิ์กล้อง / อุปกรณ์ใกล้เคียง","ยกเลิกและล้างไฟล์ที่เลือก"},(d,w)->{if(w==0){reset("");ensureReady();}else if(w==1){permissionAsked=false;ensureReady();}else{selected=null;photo.setImageDrawable(null);fileLabel.setText("ยังไม่ได้เลือกไฟล์");reset("");ensureReady();}}).show());
+  connectionLabel=label("●  เตรียมการเชื่อมต่อ",13,0xff91b4ff);root.addView(connectionLabel);
+  canvas=new LinearLayout(this);canvas.setOrientation(1);canvas.setGravity(Gravity.CENTER);canvas.setPadding(dp(14),dp(14),dp(14),dp(14));canvas.setBackground(bg(0xff131e32,24,0xff293957));
+  LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(-1,0,1);cp.setMargins(0,dp(18),0,dp(14));root.addView(canvas,cp);
+  photo=new ImageView(this);photo.setScaleType(ImageView.ScaleType.FIT_CENTER);canvas.addView(photo,new LinearLayout.LayoutParams(-1,0,1));
+  fileLabel=label("แตะเพื่อเลือกรูปหรือไฟล์",16,0xffc5d1e8);fileLabel.setGravity(Gravity.CENTER);canvas.addView(fileLabel,new LinearLayout.LayoutParams(-1,-2));canvas.setOnClickListener(v->pick());photo.setOnClickListener(v->pick());fileLabel.setOnClickListener(v->pick());
+  poseLabel=label("✋  พร้อมรับไฟล์",21,0xffdce7ff);poseLabel.setGravity(Gravity.CENTER);root.addView(poseLabel);
+  status=label("เปิด Bluetooth และ Wi-Fi ทั้งสองเครื่อง",15,0xff9eacc4);status.setGravity(Gravity.CENTER);status.setPadding(0,dp(8),0,dp(8));root.addView(status);
+  Button choose=new Button(this);choose.setText("เลือกรูปหรือไฟล์");choose.setAllCaps(false);choose.setTextColor(0xff08152d);choose.setBackground(bg(0xff9fc0ff,24,0xff9fc0ff));root.addView(choose,new LinearLayout.LayoutParams(-1,dp(52)));choose.setOnClickListener(v->pick());
+  fallback=new Button(this);fallback.setText("ส่ง / รับด้วยการแตะ");fallback.setAllCaps(false);fallback.setTextColor(0xffa8bcdf);fallback.setBackgroundColor(Color.TRANSPARENT);root.addView(fallback,new LinearLayout.LayoutParams(-1,dp(44)));fallback.setOnClickListener(v->{if(incomingOffer)gesture(GestureGate.Event.RELEASE);else if(selected!=null)gesture(GestureGate.Event.GRAB);else say("รอเครื่องส่งหยิบไฟล์");});
   acceptShare(getIntent());
  }
- private void button(LinearLayout root,String s,Runnable r){Button b=new Button(this);b.setText(s);b.setOnClickListener(v->r.run());root.addView(b);}
- private void say(String s){runOnUiThread(()->status.setText(s));}
+ private int dp(int v){return Math.round(v*getResources().getDisplayMetrics().density);}
+ private TextView label(String s,int size,int color){TextView t=new TextView(this);t.setText(s);t.setTextSize(size);t.setTextColor(color);return t;}
+ private android.graphics.drawable.GradientDrawable bg(int color,int radius,int border){android.graphics.drawable.GradientDrawable d=new android.graphics.drawable.GradientDrawable();d.setColor(color);d.setCornerRadius(dp(radius));d.setStroke(dp(1),border);return d;}
+ private void pick(){Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,2);}
+ private void say(String s){runOnUiThread(()->{status.setText(s);refresh();});}
+ private void refresh(){if(connectionLabel==null)return;connectionLabel.setText(peer!=null?"●  เชื่อมต่อแล้ว":pending!=null?"●  รอยืนยันรหัส":started?(sender?"●  ค้นหาเครื่องใกล้เคียง":"●  เปิดรับอัตโนมัติ"):"○  ยังไม่เชื่อมต่อ");fallback.setVisibility(selected!=null||incomingOffer?View.VISIBLE:View.INVISIBLE);fallback.setText(incomingOffer?"รับด้วยการแตะ":"ส่งด้วยการแตะ");}
+ private void ensureReady(){if(!active||isFinishing())return;
+  ArrayList<String> missing=new ArrayList<>();for(String p:required())if(checkSelfPermission(p)!=PackageManager.PERMISSION_GRANTED)missing.add(p);
+  if(checkSelfPermission(Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED&&!permissionAsked)missing.add(Manifest.permission.CAMERA);
+  if(!missing.isEmpty()&&!permissionAsked){permissionAsked=true;requestPermissions(missing.toArray(new String[0]),1);return;}
+  if(checkSelfPermission(Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED&&!cameraFailed)startCamera();
+  if(!permitted()){say("อนุญาตอุปกรณ์ใกล้เคียงในเมนูตั้งค่า");return;}
+  if(peer==null&&pending==null&&(!started||sender!=(selected!=null)))begin(selected!=null);
+ }
+ @Override protected void onNewIntent(Intent i){super.onNewIntent(i);setIntent(i);acceptShare(i);}
  private String[] required(){ArrayList<String> p=new ArrayList<>();if(Build.VERSION.SDK_INT>=31){p.add(Manifest.permission.BLUETOOTH_SCAN);p.add(Manifest.permission.BLUETOOTH_CONNECT);p.add(Manifest.permission.BLUETOOTH_ADVERTISE);}if(Build.VERSION.SDK_INT>=33)p.add(Manifest.permission.NEARBY_WIFI_DEVICES);else p.add(Manifest.permission.ACCESS_FINE_LOCATION);return p.toArray(new String[0]);}
  private boolean permitted(){for(String p:required())if(checkSelfPermission(p)!=PackageManager.PERMISSION_GRANTED)return false;return true;}
- @Override public void onRequestPermissionsResult(int r,String[] p,int[] g){super.onRequestPermissionsResult(r,p,g);if(r==3&&checkSelfPermission(Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED)startCamera();}
+ @Override public void onRequestPermissionsResult(int r,String[] p,int[] g){super.onRequestPermissionsResult(r,p,g);if(r==1||r==3)ensureReady();}
  private void acceptShare(Intent i){if(Intent.ACTION_SEND.equals(i.getAction())){Uri u=i.getParcelableExtra(Intent.EXTRA_STREAM);if(u!=null&&"content".equals(u.getScheme()))choose(u);}}
  @Override protected void onActivityResult(int r,int c,Intent d){super.onActivityResult(r,c,d);if(r==2&&c==RESULT_OK&&d!=null&&d.getData()!=null)choose(d.getData());}
- private void choose(Uri u){try{if(!"content".equals(u.getScheme()))throw new IOException();selected=u;String type=getContentResolver().getType(u);photo.setImageDrawable(null);if(type!=null&&type.startsWith("image/")){try{photo.setImageURI(u);}catch(Exception ignored){}}fileLabel.setText(displayName(u));say("เลือกไฟล์แล้ว");}catch(Exception e){selected=null;say("เปิดไฟล์ไม่สำเร็จ");}}
+ private void choose(Uri u){try{if(!"content".equals(u.getScheme()))throw new IOException();selected=u;String type=getContentResolver().getType(u);photo.setImageDrawable(null);if(type!=null&&type.startsWith("image/")){try{photo.setImageURI(u);}catch(Exception ignored){}}fileLabel.setText(displayName(u));poseLabel.setText("✊  กำมือเพื่อหยิบ");say("เลือกไฟล์แล้ว");if(active&&peer==null&&pending==null)ensureReady();}catch(Exception e){selected=null;say("เปิดไฟล์ไม่สำเร็จ");}}
  private String displayName(Uri u){try(Cursor c=getContentResolver().query(u,new String[]{OpenableColumns.DISPLAY_NAME},null,null,null)){if(c!=null&&c.moveToFirst())return FileCheck.safeName(c.getString(0));}catch(Exception ignored){}return "file";}
  private void deleteStaged(){if(staged!=null){staged.delete();staged=null;}}
  private JSONObject msg(String kind,String id){JSONObject j=new JSONObject();try{j.put("kind",kind);j.put("id",id);}catch(Exception e){throw new IllegalStateException(e);}return j;}
@@ -72,20 +89,20 @@ public class PhoneActivity extends ComponentActivity implements MessageClient.On
  private void timeout(String id){timer.postDelayed(()->{if(id.equals(offerId)||id.equals(receiveId))reset("หมดเวลารอไฟล์ กรุณาเชื่อมต่อใหม่");},180000);}
  private void progress(PayloadTransferUpdate u){long total=u.getTotalBytes();if(total>0)say("กำลังส่ง/รับ "+Math.min(100,100*u.getBytesTransferred()/total)+"%");}
  
- private void begin(boolean send){if(!permitted()){requestPermissions(required(),1);say("อนุญาตสิทธิ์ แล้วกดเลือกโหมดอีกครั้ง");return;}reset("");sender=send;started=true;
-  if(send)nearby.startDiscovery(SERVICE,discovery,new DiscoveryOptions.Builder().setStrategy(Strategy.P2P_POINT_TO_POINT).build()).addOnSuccessListener(v->say("ค้นหาเครื่องรับ…")).addOnFailureListener(e->say("ค้นหาไม่ได้: "+e.getMessage()));
-  else nearby.startAdvertising("AirSync receiver",SERVICE,life,new AdvertisingOptions.Builder().setStrategy(Strategy.P2P_POINT_TO_POINT).build()).addOnSuccessListener(v->say("รอเครื่องส่ง…")).addOnFailureListener(e->say("เปิดรับไม่ได้: "+e.getMessage()));
+ private void begin(boolean send){if(!permitted()){say("อนุญาตสิทธิ์อุปกรณ์ใกล้เคียงก่อน");return;}reset("");sender=send;started=true;refresh();
+  if(send)nearby.startDiscovery(SERVICE,discovery,new DiscoveryOptions.Builder().setStrategy(Strategy.P2P_POINT_TO_POINT).build()).addOnSuccessListener(v->say("ค้นหาเครื่องรับ…")).addOnFailureListener(e->{started=false;say("ค้นหาไม่ได้: "+e.getMessage());});
+  else nearby.startAdvertising("AirSync receiver",SERVICE,life,new AdvertisingOptions.Builder().setStrategy(Strategy.P2P_POINT_TO_POINT).build()).addOnSuccessListener(v->say("รอเครื่องส่ง…")).addOnFailureListener(e->{started=false;say("เปิดรับไม่ได้: "+e.getMessage());});
  }
- private final EndpointDiscoveryCallback discovery=new EndpointDiscoveryCallback(){public void onEndpointFound(String id,DiscoveredEndpointInfo info){if(!started||pending!=null||peer!=null)return;pending=id;nearby.stopDiscovery();nearby.requestConnection("AirSync sender",id,life).addOnFailureListener(e->reset("จับคู่ไม่สำเร็จ ลองใหม่"));}public void onEndpointLost(String id){}};
+ private final EndpointDiscoveryCallback discovery=new EndpointDiscoveryCallback(){public void onEndpointFound(String id,DiscoveredEndpointInfo info){if(!active||!started||pending!=null||peer!=null)return;pending=id;nearby.stopDiscovery();nearby.requestConnection("AirSync sender",id,life).addOnFailureListener(e->reset("จับคู่ไม่สำเร็จ ลองใหม่"));}public void onEndpointLost(String id){}};
  private final ConnectionLifecycleCallback life=new ConnectionLifecycleCallback(){
-  public void onConnectionInitiated(String id,ConnectionInfo info){if(!started||(pending!=null&&!pending.equals(id))||peer!=null){nearby.rejectConnection(id);return;}pending=id;new AlertDialog.Builder(PhoneActivity.this).setTitle("ยืนยันการจับคู่").setMessage("ตรวจว่ารหัสตรงกันทั้งสองเครื่อง: "+info.getAuthenticationDigits()).setPositiveButton("รหัสตรงกัน",(d,w)->nearby.acceptConnection(id,payloads)).setNegativeButton("ปฏิเสธ",(d,w)->{nearby.rejectConnection(id);reset("ปฏิเสธแล้ว");}).setOnCancelListener(d->{nearby.rejectConnection(id);reset("ยกเลิกแล้ว");}).show();}
-  public void onConnectionResult(String id,ConnectionResolution result){if(!started||!id.equals(pending)){nearby.disconnectFromEndpoint(id);return;}if(result.getStatus().isSuccess()){peer=id;pending=null;nearby.stopAdvertising();nearby.stopDiscovery();say(sender?"จับคู่แล้ว กำมือหลังเลือกรูป":"จับคู่แล้ว รอเครื่องส่งหยิบรูป");}else reset("จับคู่ไม่สำเร็จ");}
+  public void onConnectionInitiated(String id,ConnectionInfo info){if(!active||!started||(pending!=null&&!pending.equals(id))||peer!=null){nearby.rejectConnection(id);return;}pending=id;new AlertDialog.Builder(PhoneActivity.this).setTitle("ยืนยันการจับคู่").setMessage("ตรวจว่ารหัสตรงกันทั้งสองเครื่อง: "+info.getAuthenticationDigits()).setPositiveButton("รหัสตรงกัน",(d,w)->nearby.acceptConnection(id,payloads)).setNegativeButton("ปฏิเสธ",(d,w)->{nearby.rejectConnection(id);reset("ปฏิเสธแล้ว");}).setOnCancelListener(d->{nearby.rejectConnection(id);reset("ยกเลิกแล้ว");}).show();}
+  public void onConnectionResult(String id,ConnectionResolution result){if(!started||!id.equals(pending)){nearby.disconnectFromEndpoint(id);return;}if(result.getStatus().isSuccess()){peer=id;pending=null;nearby.stopAdvertising();nearby.stopDiscovery();say(selected!=null?"กำมือเพื่อหยิบไฟล์":"พร้อมรับไฟล์");if(queuedGrab&&selected!=null){queuedGrab=false;gesture(GestureGate.Event.GRAB);}}else reset("จับคู่ไม่สำเร็จ");}
   public void onDisconnected(String id){if(id.equals(peer)||id.equals(pending))reset("การเชื่อมต่อสิ้นสุด");}
  };
- private void reset(String s){epoch++;started=false;peer=null;pending=null;held=null;offered=false;incomingOffer=false;receiving=false;preparing=false;awaitingAck=false;saving=false;offerId=null;receiveId=null;outgoing=-1;for(Payload p:incoming.values()){try{p.asFile().close();}catch(Exception ignored){}}incoming.clear();nearby.stopAdvertising();nearby.stopDiscovery();nearby.stopAllEndpoints();deleteStaged();if(!s.isEmpty())say(s);}
+ private void reset(String s){epoch++;queuedGrab=false;started=false;peer=null;pending=null;held=null;offered=false;incomingOffer=false;receiving=false;preparing=false;awaitingAck=false;saving=false;offerId=null;receiveId=null;outgoing=-1;for(Payload p:incoming.values()){try{p.asFile().close();}catch(Exception ignored){}}incoming.clear();nearby.stopAdvertising();nearby.stopDiscovery();nearby.stopAllEndpoints();deleteStaged();if(!s.isEmpty())say(s);}
  private void gesture(GestureGate.Event e){
-  if(peer==null){say("จับคู่เครื่องก่อน");return;}
-  if(e==GestureGate.Event.GRAB&&sender){
+  if(peer==null){if(e==GestureGate.Event.GRAB&&selected!=null){queuedGrab=true;say("กำลังค้นหาเครื่องรับและรอยืนยันรหัส");}return;}
+  if(e==GestureGate.Event.GRAB&&!incomingOffer&&!receiving&&!saving){
    if(selected==null){say("กรุณาเลือกไฟล์");return;}
    if(preparing||offered||awaitingAck||outgoing!=-1)return;
    preparing=true;Uri uri=selected;String id=UUID.randomUUID().toString();int session=epoch;String name=displayName(uri);String type=getContentResolver().getType(uri);String mime=type==null?"application/octet-stream":type;
@@ -97,10 +114,10 @@ public class PhoneActivity extends ComponentActivity implements MessageClient.On
     File ready=f;runOnUiThread(()->{if(session!=epoch||peer==null){ready.delete();return;}preparing=false;staged=ready;offerId=id;offered=true;control(m);timeout(id);say("รอเครื่องรับยืนยัน: "+name);});
    }catch(Exception ex){if(f!=null)f.delete();runOnUiThread(()->{if(session==epoch){preparing=false;say("เตรียมไฟล์ไม่ได้ (จำกัด 100 MB)");}});}});
   }
-  if(e==GestureGate.Event.RELEASE&&!sender&&incomingOffer&&!receiving&&!saving){receiving=true;incomingOffer=false;control(msg("REQUEST",receiveId));say("กำลังรับไฟล์…");}
+  if(e==GestureGate.Event.RELEASE&&incomingOffer&&!receiving&&!saving){receiving=true;incomingOffer=false;control(msg("REQUEST",receiveId));say("กำลังรับไฟล์…");}
  }
  private void sendHeld(){
-  if(!sender||!offered||staged==null||peer==null)return;offered=false;
+  if(!offered||staged==null||peer==null)return;offered=false;
   try{Payload p=Payload.fromFile(staged);outgoing=p.getId();awaitingAck=true;String id=offerId;
    nearby.sendPayload(peer,p).addOnFailureListener(e->{if(id.equals(offerId)){control(msg("ERROR",id));reset("ส่งไฟล์ไม่ได้");}});say("กำลังส่งไฟล์…");
   }catch(Exception e){control(msg("ERROR",offerId));reset("อ่านไฟล์ไม่ได้");}
@@ -109,15 +126,15 @@ public class PhoneActivity extends ComponentActivity implements MessageClient.On
   public void onPayloadReceived(String id,Payload p){if(!id.equals(peer))return;
    if(p.getType()==Payload.Type.BYTES){try{
     JSONObject m=new JSONObject(new String(p.asBytes(),StandardCharsets.UTF_8));String kind=m.getString("kind"),token=m.getString("id");UUID.fromString(token);
-    if("OFFER".equals(kind)&&!sender&&!receiving&&!saving&&!incomingOffer){
+    if("OFFER".equals(kind)&&!receiving&&!saving&&!incomingOffer&&!preparing&&!offered&&!awaitingAck){
      long size=m.getLong("size");String hash=m.getString("sha256");if(size<0||size>LIMIT||!hash.matches("[0-9a-f]{64}")){control(msg("ERROR",token));return;}
      receiveId=token;expectedName=FileCheck.safeName(m.getString("name"));expectedMime=m.optString("mime","application/octet-stream");if(!expectedMime.matches("[A-Za-z0-9!#$&^_.+\\-]+/[A-Za-z0-9!#$&^_.+\\-]+"))expectedMime="application/octet-stream";
-     expectedSize=size;expectedHash=hash;incomingOffer=true;fileLabel.setText(expectedName+" • "+size+" bytes");timeout(token);say("มีไฟล์พร้อมรับ: กดรับไฟล์ หรือกำมือแล้วแบมือ");
+     expectedSize=size;expectedHash=hash;incomingOffer=true;fileLabel.setText(expectedName+" • "+size+" bytes");timeout(token);poseLabel.setText("✋  แบมือเพื่อรับ");cameraExecutor.execute(gate::reset);say("มีไฟล์พร้อมรับ");
     }else if("REQUEST".equals(kind)&&token.equals(offerId))sendHeld();
-    else if("ACK".equals(kind)&&sender&&awaitingAck&&token.equals(offerId)){awaitingAck=false;outgoing=-1;offerId=null;deleteStaged();say("ส่งสำเร็จ: เครื่องรับตรวจสอบและบันทึกไฟล์แล้ว");}
+    else if("ACK".equals(kind)&&awaitingAck&&token.equals(offerId)){awaitingAck=false;outgoing=-1;offerId=null;deleteStaged();poseLabel.setText("✓  ส่งสำเร็จ");photo.animate().alpha(0.3f).setDuration(160).withEndAction(()->photo.animate().alpha(1f).setDuration(220).start()).start();say("ส่งสำเร็จ: เครื่องรับตรวจสอบและบันทึกไฟล์แล้ว");}
     else if("ERROR".equals(kind)&&(token.equals(offerId)||token.equals(receiveId)))reset("อีกเครื่องรายงานข้อผิดพลาด");
    }catch(Exception ex){say("ข้อมูลการส่งไม่ถูกต้อง");}}
-   else if(p.getType()==Payload.Type.FILE){if(!sender&&receiving&&!saving&&incoming.isEmpty())incoming.put(p.getId(),p);else{nearby.cancelPayload(p.getId());try{p.asFile().close();}catch(Exception ignored){}}}
+   else if(p.getType()==Payload.Type.FILE){if(receiving&&!saving&&incoming.isEmpty())incoming.put(p.getId(),p);else{nearby.cancelPayload(p.getId());try{p.asFile().close();}catch(Exception ignored){}}}
   }
   public void onPayloadTransferUpdate(String id,PayloadTransferUpdate u){if(!id.equals(peer))return;long key=u.getPayloadId();
    if(key==outgoing){if(u.getStatus()==PayloadTransferUpdate.Status.SUCCESS){outgoing=-1;say("ส่งข้อมูลแล้ว รอเครื่องรับตรวจสอบ…");}else if(u.getStatus()==PayloadTransferUpdate.Status.IN_PROGRESS)progress(u);else reset("ส่งไม่สำเร็จ");return;}
@@ -138,17 +155,17 @@ public class PhoneActivity extends ComponentActivity implements MessageClient.On
    FileCheck.Digest actual;try(InputStream in=getContentResolver().openInputStream(source);OutputStream out=getContentResolver().openOutputStream(output)){if(in==null||out==null)throw new IOException();actual=FileCheck.copy(in,out,LIMIT);}
    if(actual.size!=size||!actual.sha256.equals(hash))throw new IOException("integrity mismatch");
    v.clear();v.put(MediaStore.MediaColumns.IS_PENDING,0);if(getContentResolver().update(output,v,null,null)!=1)throw new IOException("publish failed");
-   Uri saved=output;runOnUiThread(()->{if(epoch!=session)return;saving=false;receiveId=null;if(image){try{photo.setImageURI(saved);}catch(Exception ignored){}}fileLabel.setText(name);control(msg("ACK",token));say("รับและตรวจสอบไฟล์สำเร็จ: "+(image?"Pictures/AirSync":"Download/AirSync"));});
+   Uri saved=output;runOnUiThread(()->{if(epoch!=session)return;saving=false;receiveId=null;if(image){try{photo.setImageURI(saved);}catch(Exception ignored){}}fileLabel.setText(name);poseLabel.setText("✓  รับไฟล์สำเร็จ");photo.setAlpha(0f);photo.animate().alpha(1f).setDuration(300).start();control(msg("ACK",token));say("รับและตรวจสอบไฟล์สำเร็จ: "+(image?"Pictures/AirSync":"Download/AirSync"));});
   }catch(Exception e){if(output!=null)try{getContentResolver().delete(output,null,null);}catch(Exception ignored){}runOnUiThread(()->{if(epoch==session){saving=false;receiveId=null;control(msg("ERROR",token));say("บันทึกหรือยืนยันความสมบูรณ์ไฟล์ไม่สำเร็จ");}});}
   finally{try{p.asFile().close();}catch(Exception ignored){}if(source!=null)try{getContentResolver().delete(source,null,null);}catch(Exception ignored){}}
  }
  private void startCamera(){if(cameraStarting||provider!=null)return;cameraStarting=true;
   try{recognizer=GestureRecognizer.createFromOptions(this,GestureRecognizer.GestureRecognizerOptions.builder().setBaseOptions(BaseOptions.builder().setModelAssetPath("gesture_recognizer.task").build()).setRunningMode(RunningMode.IMAGE).setNumHands(1).build());
-   var future=ProcessCameraProvider.getInstance(this);future.addListener(()->{try{provider=future.get();Preview p=new Preview.Builder().build();p.setSurfaceProvider(preview.getSurfaceProvider());ImageAnalysis a=new ImageAnalysis.Builder().setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888).build();a.setAnalyzer(cameraExecutor,this::analyze);provider.bindToLifecycle(this,CameraSelector.DEFAULT_FRONT_CAMERA,p,a);say("กล้องพร้อม: แบมือแล้วกำเพื่อหยิบ");}catch(Exception e){provider=null;say("เปิดกล้องไม่ได้: "+e.getMessage());}finally{cameraStarting=false;}},getMainExecutor());
-  }catch(Exception e){cameraStarting=false;say("โหลดโมเดลไม่ได้: "+e.getMessage());}}
+   var future=ProcessCameraProvider.getInstance(this);future.addListener(()->{try{provider=future.get();ImageAnalysis a=new ImageAnalysis.Builder().setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888).build();a.setAnalyzer(cameraExecutor,this::analyze);provider.bindToLifecycle(this,CameraSelector.DEFAULT_FRONT_CAMERA,a);poseLabel.setText(selected!=null?"✊  กำมือเพื่อหยิบ":"✋  พร้อมรับไฟล์");}catch(Exception e){provider=null;cameraFailed=true;say("เปิดกล้องไม่ได้: "+e.getMessage());}finally{cameraStarting=false;}},getMainExecutor());
+  }catch(Exception e){cameraStarting=false;cameraFailed=true;say("โหลดโมเดลไม่ได้: "+e.getMessage());}}
  private void analyze(ImageProxy f){Bitmap b=null,rotated=null;MPImage image=null;try{long now=SystemClock.elapsedRealtime();if(now-lastFrame<90)return;lastFrame=now;b=f.toBitmap();Matrix m=new Matrix();m.postRotate(f.getImageInfo().getRotationDegrees());rotated=Bitmap.createBitmap(b,0,0,b.getWidth(),b.getHeight(),m,true);image=new BitmapImageBuilder(rotated).build();var r=recognizer.recognize(image);String pose="None";if(!r.gestures().isEmpty()&&!r.gestures().get(0).isEmpty()){var c=r.gestures().get(0).get(0);if(c.score()>=0.75f)pose=c.categoryName();}var event=gate.update(pose,now);if(event!=GestureGate.Event.NONE)runOnUiThread(()->gesture(event));}catch(Exception e){android.util.Log.w("AirSync","Gesture analysis failed",e);}finally{if(image!=null)image.close();if(rotated!=null&&rotated!=b)rotated.recycle();if(b!=null)b.recycle();f.close();}}
- @Override protected void onStart(){super.onStart();Wearable.getMessageClient(this).addListener(this);}
- @Override protected void onStop(){Wearable.getMessageClient(this).removeListener(this);super.onStop();}
+ @Override protected void onStart(){super.onStart();active=true;Wearable.getMessageClient(this).addListener(this);ensureReady();}
+ @Override protected void onStop(){active=false;Wearable.getMessageClient(this).removeListener(this);super.onStop();}
  @Override public void onMessageReceived(MessageEvent e){if("/airsync/grab".equals(e.getPath()))runOnUiThread(()->gesture(GestureGate.Event.GRAB));else if("/airsync/release".equals(e.getPath()))runOnUiThread(()->gesture(GestureGate.Event.RELEASE));}
  @Override protected void onDestroy(){reset("");if(provider!=null)provider.unbindAll();cameraExecutor.execute(()->{if(recognizer!=null)recognizer.close();});cameraExecutor.shutdown();files.shutdown();super.onDestroy();}
 }
