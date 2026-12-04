@@ -1,0 +1,41 @@
+name: Build AirSync Android and Wear OS
+on:
+  workflow_dispatch:
+  push:
+    branches: [airsync-lab]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Android SDK
+        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+      - name: Gesture model
+        run: |
+          mkdir -p phone/src/main/assets
+          curl --fail --retry 3 -L 'https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task' -o phone/src/main/assets/gesture_recognizer.task
+      - name: Test gesture state machine
+        run: |
+          mkdir -p /tmp/airtest
+          javac -d /tmp/airtest core/src/main/java/com/namo/airsync/GestureGate.java tests/GestureGateTest.java
+          java -cp /tmp/airtest GestureGateTest
+      - name: Assemble both apps
+        run: gradle :phone:assembleDebug :wear:assembleDebug --no-daemon --stacktrace
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AirSync-Lab-APKs
+          path: |
+            phone/build/outputs/apk/debug/*.apk
+            wear/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
