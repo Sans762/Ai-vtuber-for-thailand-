@@ -49,7 +49,7 @@ public class PhoneActivity extends ComponentActivity implements MessageClient.On
   setContentView(root);root.requestApplyInsets();getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
   LinearLayout header=new LinearLayout(this);header.setGravity(Gravity.CENTER_VERTICAL);root.addView(header,new LinearLayout.LayoutParams(-1,dp(52)));
   TextView title=label("AirSync",29,0xfff5f7ff);title.setTypeface(null,android.graphics.Typeface.BOLD);header.addView(title,new LinearLayout.LayoutParams(0,-2,1));
-  TextView settings=label("⚙",25,0xffb6c5e2);settings.setGravity(Gravity.CENTER);settings.setContentDescription("ตั้งค่า");header.addView(settings,new LinearLayout.LayoutParams(dp(48),dp(48)));settings.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("AirSync").setItems(new String[]{"เชื่อมต่อใหม่","เปิดสิทธิ์กล้อง / อุปกรณ์ใกล้เคียง","ยกเลิกและล้างไฟล์ที่เลือก"},(d,w)->{if(w==0){reset("");ensureReady();}else if(w==1){permissionAsked=false;ensureReady();}else{selected=null;photo.setImageDrawable(null);fileLabel.setText("ยังไม่ได้เลือกไฟล์");reset("");ensureReady();}}).show());
+  TextView settings=label("⚙",25,0xffb6c5e2);settings.setGravity(Gravity.CENTER);settings.setContentDescription("ตั้งค่า");header.addView(settings,new LinearLayout.LayoutParams(dp(48),dp(48)));settings.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("AirSync").setItems(new String[]{"โหมดส่งภาพจากแอปอื่น","เชื่อมต่อใหม่","เปิดสิทธิ์กล้อง / อุปกรณ์ใกล้เคียง","ยกเลิกและล้างไฟล์ที่เลือก"},(d,w)->{if(w==0){reset("");startActivity(new Intent(this,SystemSetupActivity.class));}else if(w==1){reset("");ensureReady();}else if(w==2){permissionAsked=false;ensureReady();}else{selected=null;photo.setImageDrawable(null);fileLabel.setText("ยังไม่ได้เลือกไฟล์");reset("");ensureReady();}}).show());
   connectionLabel=label("●  เตรียมการเชื่อมต่อ",13,0xff91b4ff);root.addView(connectionLabel);
   canvas=new LinearLayout(this);canvas.setOrientation(1);canvas.setGravity(Gravity.CENTER);canvas.setPadding(dp(14),dp(14),dp(14),dp(14));canvas.setBackground(bg(0xff131e32,24,0xff293957));
   LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(-1,0,1);cp.setMargins(0,dp(18),0,dp(14));root.addView(canvas,cp);
@@ -58,6 +58,7 @@ public class PhoneActivity extends ComponentActivity implements MessageClient.On
   poseLabel=label("✋  พร้อมรับไฟล์",21,0xffdce7ff);poseLabel.setGravity(Gravity.CENTER);root.addView(poseLabel);
   status=label("เปิด Bluetooth และ Wi-Fi ทั้งสองเครื่อง",15,0xff9eacc4);status.setGravity(Gravity.CENTER);status.setPadding(0,dp(8),0,dp(8));root.addView(status);
   Button choose=new Button(this);choose.setText("เลือกรูปหรือไฟล์");choose.setAllCaps(false);choose.setTextColor(0xff08152d);choose.setBackground(bg(0xff9fc0ff,24,0xff9fc0ff));root.addView(choose,new LinearLayout.LayoutParams(-1,dp(52)));choose.setOnClickListener(v->pick());
+  Button system=new Button(this);system.setAllCaps(false);system.setText("เปิดโหมดส่งภาพจากแอปอื่น");root.addView(system,new LinearLayout.LayoutParams(-1,dp(48)));system.setOnClickListener(v->{reset("");startActivity(new Intent(this,SystemSetupActivity.class));});
   fallback=new Button(this);fallback.setText("ส่ง / รับด้วยการแตะ");fallback.setAllCaps(false);fallback.setTextColor(0xffa8bcdf);fallback.setBackgroundColor(Color.TRANSPARENT);root.addView(fallback,new LinearLayout.LayoutParams(-1,dp(44)));fallback.setOnClickListener(v->{if(incomingOffer)gesture(GestureGate.Event.RELEASE);else if(selected!=null)gesture(GestureGate.Event.GRAB);else say("รอเครื่องส่งหยิบไฟล์");});
   acceptShare(getIntent());
  }
@@ -67,7 +68,7 @@ public class PhoneActivity extends ComponentActivity implements MessageClient.On
  private void pick(){Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,2);}
  private void say(String s){runOnUiThread(()->{status.setText(s);refresh();});}
  private void refresh(){if(connectionLabel==null)return;connectionLabel.setText(peer!=null?"●  เชื่อมต่อแล้ว":pending!=null?"●  รอยืนยันรหัส":started?(sender?"●  ค้นหาเครื่องใกล้เคียง":"●  เปิดรับอัตโนมัติ"):"○  ยังไม่เชื่อมต่อ");fallback.setVisibility(selected!=null||incomingOffer?View.VISIBLE:View.INVISIBLE);fallback.setText(incomingOffer?"รับด้วยการแตะ":"ส่งด้วยการแตะ");}
- private void ensureReady(){if(!active||isFinishing())return;
+ private void ensureReady(){if(!active||isFinishing()||SystemTransfer.instance!=null)return;
   ArrayList<String> missing=new ArrayList<>();for(String p:required())if(checkSelfPermission(p)!=PackageManager.PERMISSION_GRANTED)missing.add(p);
   if(checkSelfPermission(Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED&&!permissionAsked)missing.add(Manifest.permission.CAMERA);
   if(!missing.isEmpty()&&!permissionAsked){permissionAsked=true;requestPermissions(missing.toArray(new String[0]),1);return;}

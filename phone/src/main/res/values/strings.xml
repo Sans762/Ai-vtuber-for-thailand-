@@ -1,0 +1,1 @@
+<resources><string name="access_desc">AirSync captures an explicitly allowed app window after a hand gesture. It never captures bank apps or protected windows by design. Enable only when you want to send a screenshot.</string></resources>

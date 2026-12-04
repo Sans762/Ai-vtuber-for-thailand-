@@ -1,0 +1,3 @@
+import com.namo.airsync.CapturePolicy;
+import java.util.Set;
+public class CapturePolicyTest{public static void main(String[]a){String p="com.miui.gallery";if(!CapturePolicy.allowed(p,Set.of(p),true,false)||CapturePolicy.allowed(p,Set.of(p),false,false)||CapturePolicy.allowed(p,Set.of(p),true,true)||CapturePolicy.allowed("bank.app",Set.of("bank.app"),true,false)||CapturePolicy.allowed(p,Set.of(),true,false))throw new AssertionError();System.out.println("Capture policy checks passed");}}

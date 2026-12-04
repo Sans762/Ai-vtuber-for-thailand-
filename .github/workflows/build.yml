@@ -30,9 +30,10 @@ jobs:
       - name: Test gesture state machine
         run: |
           mkdir -p /tmp/airtest
-          javac -d /tmp/airtest core/src/main/java/com/namo/airsync/GestureGate.java core/src/main/java/com/namo/airsync/FileCheck.java tests/GestureGateTest.java tests/FileCheckTest.java
+          javac -d /tmp/airtest core/src/main/java/com/namo/airsync/GestureGate.java core/src/main/java/com/namo/airsync/FileCheck.java tests/GestureGateTest.java tests/FileCheckTest.java core/src/main/java/com/namo/airsync/CapturePolicy.java tests/CapturePolicyTest.java
           java -cp /tmp/airtest GestureGateTest
           java -cp /tmp/airtest FileCheckTest
+          java -cp /tmp/airtest CapturePolicyTest
       - name: Assemble phone app
         run: gradle :phone:assembleDebug --no-daemon --stacktrace
       - uses: actions/upload-artifact@v4
