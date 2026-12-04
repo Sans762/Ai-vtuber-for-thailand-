@@ -100,8 +100,9 @@ public class PhoneActivity extends ComponentActivity implements MessageClient.On
   public void onConnectionResult(String id,ConnectionResolution result){if(!started||!id.equals(pending)){nearby.disconnectFromEndpoint(id);return;}if(result.getStatus().isSuccess()){peer=id;pending=null;nearby.stopAdvertising();nearby.stopDiscovery();say(selected!=null?"กำมือเพื่อหยิบไฟล์":"พร้อมรับไฟล์");if(queuedGrab&&selected!=null){queuedGrab=false;gesture(GestureGate.Event.GRAB);}}else reset("จับคู่ไม่สำเร็จ");}
   public void onDisconnected(String id){if(id.equals(peer)||id.equals(pending))reset("การเชื่อมต่อสิ้นสุด");}
  };
- private void reset(String s){epoch++;queuedGrab=false;started=false;peer=null;pending=null;held=null;offered=false;incomingOffer=false;receiving=false;preparing=false;awaitingAck=false;saving=false;offerId=null;receiveId=null;outgoing=-1;for(Payload p:incoming.values()){try{p.asFile().close();}catch(Exception ignored){}}incoming.clear();nearby.stopAdvertising();nearby.stopDiscovery();nearby.stopAllEndpoints();deleteStaged();if(!s.isEmpty())say(s);}
+ private void reset(String s){if(SystemTransfer.instance!=null){if(!s.isEmpty())say("โหมดข้ามแอปกำลังทำงาน กรุณาหยุดบริการก่อน");return;}epoch++;queuedGrab=false;started=false;peer=null;pending=null;held=null;offered=false;incomingOffer=false;receiving=false;preparing=false;awaitingAck=false;saving=false;offerId=null;receiveId=null;outgoing=-1;for(Payload p:incoming.values()){try{p.asFile().close();}catch(Exception ignored){}}incoming.clear();nearby.stopAdvertising();nearby.stopDiscovery();nearby.stopAllEndpoints();deleteStaged();if(!s.isEmpty())say(s);}
  private void gesture(GestureGate.Event e){
+  if(SystemTransfer.instance!=null)return;
   if(peer==null){if(e==GestureGate.Event.GRAB&&selected!=null){queuedGrab=true;say("กำลังค้นหาเครื่องรับและรอยืนยันรหัส");}return;}
   if(e==GestureGate.Event.GRAB&&!incomingOffer&&!receiving&&!saving){
    if(selected==null){say("กรุณาเลือกไฟล์");return;}
@@ -168,5 +169,5 @@ public class PhoneActivity extends ComponentActivity implements MessageClient.On
  @Override protected void onStart(){super.onStart();active=true;Wearable.getMessageClient(this).addListener(this);ensureReady();}
  @Override protected void onStop(){active=false;Wearable.getMessageClient(this).removeListener(this);super.onStop();}
  @Override public void onMessageReceived(MessageEvent e){if("/airsync/grab".equals(e.getPath()))runOnUiThread(()->gesture(GestureGate.Event.GRAB));else if("/airsync/release".equals(e.getPath()))runOnUiThread(()->gesture(GestureGate.Event.RELEASE));}
- @Override protected void onDestroy(){reset("");if(provider!=null)provider.unbindAll();cameraExecutor.execute(()->{if(recognizer!=null)recognizer.close();});cameraExecutor.shutdown();files.shutdown();super.onDestroy();}
+ @Override protected void onDestroy(){reset("");if(provider!=null&&SystemTransfer.instance==null)provider.unbindAll();cameraExecutor.execute(()->{if(recognizer!=null)recognizer.close();});cameraExecutor.shutdown();files.shutdown();super.onDestroy();}
 }

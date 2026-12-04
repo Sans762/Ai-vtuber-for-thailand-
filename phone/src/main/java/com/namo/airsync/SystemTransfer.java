@@ -29,7 +29,7 @@ public class SystemTransfer extends LifecycleService {
  private final ExecutorService worker=Executors.newSingleThreadExecutor(), camera=Executors.newSingleThreadExecutor();
  private final GestureGate gate=new GestureGate();
  private ConnectionsClient link;private String peer,pending,pairCode,offer,request,hash;
- private long length,sendPayload=-1;private File staged;private Payload incoming;private boolean receiving,writing,busy,alive,cameraBound;
+ private long length,sendPayload=-1;private File staged;private Payload incoming;private boolean receiving,writing,busy,alive,cameraBound,providerLoading;
  private volatile int generation;private ProcessCameraProvider provider;private GestureRecognizer model;private long frameAt;private String status="กำลังเริ่ม";private boolean setup;
  private WindowAccess.Target last;
  String code(){return pairCode;}String state(){return status;}
@@ -43,6 +43,7 @@ public class SystemTransfer extends LifecycleService {
  }
  private Notification notice(){PendingIntent open=PendingIntent.getActivity(this,1,new Intent(this,SystemSetupActivity.class),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);PendingIntent stop=PendingIntent.getService(this,2,new Intent(this,SystemTransfer.class).setAction("stop"),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);return new Notification.Builder(this,CH).setSmallIcon(android.R.drawable.ic_menu_share).setContentTitle("AirSync • เปิดบริการส่งภาพ").setContentText("แตะเพื่อจัดการ หรือหยุดบริการ").setContentIntent(open).setOngoing(true).setVisibility(Notification.VISIBILITY_PRIVATE).addAction(new Notification.Action.Builder(null,"หยุด",stop).build()).build();}
  private void update(String s){status=s;}
+ private void feedback(){if(!permitted())return;try{android.os.Vibrator v=getSystemService(android.os.Vibrator.class);if(v!=null&&v.hasVibrator())v.vibrate(android.os.VibrationEffect.createOneShot(65,android.os.VibrationEffect.DEFAULT_AMPLITUDE));}catch(Exception ignored){}}
  private void fail(String s){update(s);cancelTransfer();}
  private WindowAccess.Target target(){return WindowAccess.instance==null?null:WindowAccess.instance.current();}
  private boolean permitted(){return alive&&peer!=null&&target()!=null;}
@@ -53,7 +54,7 @@ public class SystemTransfer extends LifecycleService {
   last=now;if(!cameraBound)bindCamera();
  }
  private void bindCamera(){
-  if(provider==null){var f=ProcessCameraProvider.getInstance(this);f.addListener(()->{try{if(!alive)return;provider=f.get();if(permitted())bindCamera();}catch(Exception e){update("เปิดกล้องไม่ได้");}},getMainExecutor());return;}
+  if(provider==null){if(providerLoading)return;providerLoading=true;var f=ProcessCameraProvider.getInstance(this);f.addListener(()->{try{if(!alive)return;provider=f.get();if(permitted())bindCamera();}catch(Exception e){update("เปิดกล้องไม่ได้");}finally{providerLoading=false;}},getMainExecutor());return;}
   if(cameraBound||!permitted())return;
   try{if(model==null)model=GestureRecognizer.createFromOptions(this,GestureRecognizer.GestureRecognizerOptions.builder().setBaseOptions(BaseOptions.builder().setModelAssetPath("gesture_recognizer.task").build()).setRunningMode(RunningMode.IMAGE).setNumHands(1).build());
    camera.execute(gate::reset);ImageAnalysis a=new ImageAnalysis.Builder().setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888).build();a.setAnalyzer(camera,this::analyze);provider.bindToLifecycle(this,CameraSelector.DEFAULT_FRONT_CAMERA,a);cameraBound=true;update("พร้อมกำมือ / แบมือ");
@@ -77,17 +78,17 @@ public class SystemTransfer extends LifecycleService {
   if(ev!=GestureGate.Event.GRAB||busy||offer!=null||request!=null)return;
   WindowAccess.Target t=target();if(t==null)return;busy=true;int session=generation;WindowAccess.instance.capture(t,b->{
    if(b==null||session!=generation||!permitted()){if(b!=null)b.recycle();if(session==generation)busy=false;return;}
-   worker.execute(()->{File f=null;try{f=File.createTempFile("grab_",".png",getCacheDir());try(OutputStream out=new FileOutputStream(f)){if(!b.compress(Bitmap.CompressFormat.PNG,100,out))throw new IOException();}FileCheck.Digest d;try(InputStream in=new FileInputStream(f)){d=FileCheck.copy(in,OutputStream.nullOutputStream(),MAX);}File file=f;String id=UUID.randomUUID().toString();JSONObject m=message("OFFER",id);m.put("size",d.size);m.put("hash",d.sha256);
-    main.post(()->{if(session!=generation||!permitted()){file.delete();return;}busy=false;staged=file;offer=id;control(m);expire(id);update("หยิบภาพแล้ว — รอรับ");});
+   worker.execute(()->{File f=null;try{f=File.createTempFile("grab_",".png",getCacheDir());try(OutputStream out=new FileOutputStream(f)){if(!b.compress(Bitmap.CompressFormat.PNG,100,out))throw new IOException();}FileCheck.Digest d;try(InputStream in=new FileInputStream(f)){d=FileCheck.copy(in,new OutputStream(){public void write(int b){}public void write(byte[] b,int off,int len){}},MAX);}File file=f;String id=UUID.randomUUID().toString();JSONObject m=message("OFFER",id);m.put("size",d.size);m.put("hash",d.sha256);
+    main.post(()->{if(session!=generation||!permitted()){file.delete();return;}busy=false;staged=file;offer=id;control(m);expire(id);update("หยิบภาพแล้ว — รอรับ");feedback();});
    }catch(Exception e){if(f!=null)f.delete();main.post(()->{if(session==generation){busy=false;update("จับภาพไม่สำเร็จ");}});}finally{b.recycle();}});
   });
  }
  private final PayloadCallback payload=new PayloadCallback(){
   public void onPayloadReceived(String endpoint,Payload p){if(!endpoint.equals(peer)||!permitted()){if(p.getType()==Payload.Type.FILE){link.cancelPayload(p.getId());try{p.asFile().close();}catch(Exception ignored){}}return;}
    if(p.getType()==Payload.Type.BYTES){try{JSONObject m=new JSONObject(new String(p.asBytes(),StandardCharsets.UTF_8));String type=m.getString("type"),id=m.getString("id");UUID.fromString(id);
-    if("OFFER".equals(type)&&!busy&&offer==null&&request==null){long n=m.getLong("size");String h=m.getString("hash");if(n<1||n>MAX||!h.matches("[0-9a-f]{64}"))return;request=id;length=n;hash=h;camera.execute(gate::reset);expire(id);update("มีภาพรอรับ — แบมือ");}
+    if("OFFER".equals(type)&&!busy&&offer==null&&request==null){long n=m.getLong("size");String h=m.getString("hash");if(n<1||n>MAX||!h.matches("[0-9a-f]{64}"))return;request=id;length=n;hash=h;camera.execute(gate::reset);expire(id);update("มีภาพรอรับ — แบมือ");feedback();}
     else if("GET".equals(type)&&id.equals(offer)&&staged!=null&&sendPayload==-1){Payload file=Payload.fromFile(staged);sendPayload=file.getId();link.sendPayload(peer,file).addOnFailureListener(e->fail("ส่งภาพไม่ได้"));}
-    else if("ACK".equals(type)&&id.equals(offer)){cancelTransfer();update("ส่งภาพสำเร็จ");}
+    else if("ACK".equals(type)&&id.equals(offer)){cancelTransfer();update("ส่งภาพสำเร็จ");feedback();}
    }catch(Exception e){fail("ข้อมูลส่งภาพผิดพลาด");}}
    else if(p.getType()==Payload.Type.FILE){if(receiving&&!writing&&incoming==null)incoming=p;else link.cancelPayload(p.getId());}
   }
@@ -103,7 +104,7 @@ public class SystemTransfer extends LifecycleService {
   ContentValues v=new ContentValues();v.put(MediaStore.MediaColumns.DISPLAY_NAME,"AirSync_"+System.currentTimeMillis()+".png");v.put(MediaStore.MediaColumns.MIME_TYPE,"image/png");v.put(MediaStore.MediaColumns.RELATIVE_PATH,"Pictures/AirSync");v.put(MediaStore.MediaColumns.IS_PENDING,1);
   dest=getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI,v);if(dest==null)throw new IOException();FileCheck.Digest d;try(InputStream in=getContentResolver().openInputStream(src);OutputStream out=getContentResolver().openOutputStream(dest)){if(in==null||out==null)throw new IOException();d=FileCheck.copy(in,out,MAX);}
   if(d.size!=size||!h.equals(d.sha256))throw new IOException();Uri finalDest=dest;
-  main.post(()->{try{if(session!=generation||!permitted()){getContentResolver().delete(finalDest,null,null);return;}ContentValues done=new ContentValues();done.put(MediaStore.MediaColumns.IS_PENDING,0);if(getContentResolver().update(finalDest,done,null,null)!=1)throw new IOException();control(message("ACK",id));cancelTransfer();update("รับภาพแล้วใน Pictures/AirSync");}catch(Exception e){getContentResolver().delete(finalDest,null,null);fail("บันทึกไม่สำเร็จ");}});
+  main.post(()->{try{if(session!=generation||!permitted()){getContentResolver().delete(finalDest,null,null);return;}ContentValues done=new ContentValues();done.put(MediaStore.MediaColumns.IS_PENDING,0);if(getContentResolver().update(finalDest,done,null,null)!=1)throw new IOException();control(message("ACK",id));cancelTransfer();update("รับภาพแล้วใน Pictures/AirSync");feedback();}catch(Exception e){getContentResolver().delete(finalDest,null,null);fail("บันทึกไม่สำเร็จ");}});
  }catch(Exception e){if(dest!=null)getContentResolver().delete(dest,null,null);main.post(()->{if(session==generation)fail("ตรวจสอบภาพไม่ผ่าน");});}finally{try{file.asFile().close();}catch(Exception ignored){}if(src!=null)try{getContentResolver().delete(src,null,null);}catch(Exception ignored){}}
  }
  @Override public void onDestroy(){alive=false;instance=null;main.removeCallbacksAndMessages(null);cancelTransfer();link.stopAllEndpoints();link.stopAdvertising();link.stopDiscovery();if(provider!=null)provider.unbindAll();camera.execute(()->{if(model!=null)model.close();});camera.shutdown();worker.shutdown();super.onDestroy();}

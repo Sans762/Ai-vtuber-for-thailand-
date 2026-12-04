@@ -18,6 +18,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
+          cache-read-only: false
       - name: Android SDK
         run: |
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
@@ -35,7 +36,8 @@ jobs:
           java -cp /tmp/airtest FileCheckTest
           java -cp /tmp/airtest CapturePolicyTest
       - name: Assemble phone app
-        run: gradle :phone:assembleDebug --no-daemon --stacktrace
+        run: |
+          gradle :phone:assembleDebug --no-daemon --stacktrace || gradle :phone:assembleDebug --no-daemon --stacktrace
       - uses: actions/upload-artifact@v4
         with:
           name: AirSync-Phone-APK
