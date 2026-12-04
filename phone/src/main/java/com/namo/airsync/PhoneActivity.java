@@ -8,6 +8,10 @@ import android.graphics.*;
 import android.net.Uri;
 import android.os.*;
 import android.provider.MediaStore;
+import android.provider.OpenableColumns;
+import android.database.Cursor;
+import java.security.MessageDigest;
+import org.json.JSONObject;
 import android.view.*;
 import android.widget.*;
 import androidx.activity.ComponentActivity;
@@ -27,11 +31,12 @@ import java.util.*;
 import java.util.concurrent.*;
 
 public class PhoneActivity extends ComponentActivity implements MessageClient.OnMessageReceivedListener {
- private static final String SERVICE="com.namo.airsync.lab.v1";
- private static final long LIMIT=50L*1024*1024;
+ private static final String SERVICE="com.namo.airsync.lab.v2";
+ private static final long LIMIT=100L*1024*1024;
  private final ExecutorService cameraExecutor=Executors.newSingleThreadExecutor(), files=Executors.newSingleThreadExecutor();
  private final GestureGate gate=new GestureGate();
  private TextView status; private ImageView photo; private PreviewView preview;
+ private TextView fileLabel; private File staged; private String offerId, receiveId, expectedName, expectedMime, expectedHash; private long expectedSize; private boolean preparing, awaitingAck, saving; private int epoch; private final Handler timer=new Handler(Looper.getMainLooper());
  private ConnectionsClient nearby; private Uri selected, held; private String peer, pending; private boolean sender, offered, incomingOffer, receiving;
  private final Map<Long,Payload> incoming=new HashMap<>(); private long outgoing=-1;
  private GestureRecognizer recognizer; private ProcessCameraProvider provider; private long lastFrame;
@@ -43,21 +48,30 @@ public class PhoneActivity extends ComponentActivity implements MessageClient.On
   TextView title=new TextView(this);title.setText("AirSync Lab");title.setTextSize(26);root.addView(title);
   status=new TextView(this);status.setText("เปิด Bluetooth และ Wi-Fi ทั้งสองเครื่อง ไม่ต้องต่อเราเตอร์");root.addView(status);
   photo=new ImageView(this);photo.setAdjustViewBounds(true);photo.setScaleType(ImageView.ScaleType.FIT_CENTER);root.addView(photo,new LinearLayout.LayoutParams(-1,420));
-  button(root,"เลือกรูป / Choose image",()->{Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,2);});
+  fileLabel=new TextView(this);fileLabel.setText("ยังไม่ได้เลือกไฟล์");root.addView(fileLabel);
+  button(root,"เลือกรูปหรือไฟล์",()->{Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,2);});
   button(root,"เครื่องส่ง / Find receiver",()->begin(true));button(root,"เครื่องรับ / Ready to receive",()->begin(false));
-  button(root,"เปิดกล้องตรวจจับมือ",()->{if(permitted())startCamera();else requestPermissions(required(),1);});
+  button(root,"เปิดกล้องตรวจจับมือ (ไม่บังคับ)",()->{if(checkSelfPermission(Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED)startCamera();else requestPermissions(new String[]{Manifest.permission.CAMERA},3);});
   preview=new PreviewView(this);root.addView(preview,new LinearLayout.LayoutParams(-1,350));
-  button(root,"หยิบ (ทดสอบ)",()->gesture(GestureGate.Event.GRAB));button(root,"ปล่อย (ทดสอบ)",()->gesture(GestureGate.Event.RELEASE));
+  button(root,"ส่งไฟล์ / หยิบ",()->gesture(GestureGate.Event.GRAB));button(root,"รับไฟล์ / ปล่อย",()->gesture(GestureGate.Event.RELEASE));
   button(root,"ยกเลิกการเชื่อมต่อ",()->reset("ยกเลิกแล้ว"));
   acceptShare(getIntent());
  }
  private void button(LinearLayout root,String s,Runnable r){Button b=new Button(this);b.setText(s);b.setOnClickListener(v->r.run());root.addView(b);}
  private void say(String s){runOnUiThread(()->status.setText(s));}
- private String[] required(){ArrayList<String> p=new ArrayList<>();p.add(Manifest.permission.CAMERA);if(Build.VERSION.SDK_INT>=31){p.add(Manifest.permission.BLUETOOTH_SCAN);p.add(Manifest.permission.BLUETOOTH_CONNECT);p.add(Manifest.permission.BLUETOOTH_ADVERTISE);}if(Build.VERSION.SDK_INT>=33)p.add(Manifest.permission.NEARBY_WIFI_DEVICES);else p.add(Manifest.permission.ACCESS_FINE_LOCATION);return p.toArray(new String[0]);}
+ private String[] required(){ArrayList<String> p=new ArrayList<>();if(Build.VERSION.SDK_INT>=31){p.add(Manifest.permission.BLUETOOTH_SCAN);p.add(Manifest.permission.BLUETOOTH_CONNECT);p.add(Manifest.permission.BLUETOOTH_ADVERTISE);}if(Build.VERSION.SDK_INT>=33)p.add(Manifest.permission.NEARBY_WIFI_DEVICES);else p.add(Manifest.permission.ACCESS_FINE_LOCATION);return p.toArray(new String[0]);}
  private boolean permitted(){for(String p:required())if(checkSelfPermission(p)!=PackageManager.PERMISSION_GRANTED)return false;return true;}
+ @Override public void onRequestPermissionsResult(int r,String[] p,int[] g){super.onRequestPermissionsResult(r,p,g);if(r==3&&checkSelfPermission(Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED)startCamera();}
  private void acceptShare(Intent i){if(Intent.ACTION_SEND.equals(i.getAction())){Uri u=i.getParcelableExtra(Intent.EXTRA_STREAM);if(u!=null&&"content".equals(u.getScheme()))choose(u);}}
  @Override protected void onActivityResult(int r,int c,Intent d){super.onActivityResult(r,c,d);if(r==2&&c==RESULT_OK&&d!=null&&d.getData()!=null)choose(d.getData());}
- private void choose(Uri u){try{String type=getContentResolver().getType(u);if(type==null||!type.startsWith("image/")){say("รองรับเฉพาะรูปภาพ");return;}selected=u;photo.setImageURI(u);say("เลือกรูปแล้ว");}catch(Exception e){say("เปิดรูปไม่สำเร็จ");}}
+ private void choose(Uri u){try{if(!"content".equals(u.getScheme()))throw new IOException();selected=u;String type=getContentResolver().getType(u);photo.setImageDrawable(null);if(type!=null&&type.startsWith("image/")){try{photo.setImageURI(u);}catch(Exception ignored){}}fileLabel.setText(displayName(u));say("เลือกไฟล์แล้ว");}catch(Exception e){selected=null;say("เปิดไฟล์ไม่สำเร็จ");}}
+ private String displayName(Uri u){try(Cursor c=getContentResolver().query(u,new String[]{OpenableColumns.DISPLAY_NAME},null,null,null)){if(c!=null&&c.moveToFirst())return FileCheck.safeName(c.getString(0));}catch(Exception ignored){}return "file";}
+ private void deleteStaged(){if(staged!=null){staged.delete();staged=null;}}
+ private JSONObject msg(String kind,String id){JSONObject j=new JSONObject();try{j.put("kind",kind);j.put("id",id);}catch(Exception e){throw new IllegalStateException(e);}return j;}
+ private void control(JSONObject value){String id=peer;if(id!=null)nearby.sendPayload(id,Payload.fromBytes(value.toString().getBytes(StandardCharsets.UTF_8))).addOnFailureListener(e->{if(id.equals(peer))reset("ส่งคำสั่งไม่สำเร็จ");});}
+ private void timeout(String id){timer.postDelayed(()->{if(id.equals(offerId)||id.equals(receiveId))reset("หมดเวลารอไฟล์ กรุณาเชื่อมต่อใหม่");},180000);}
+ private void progress(PayloadTransferUpdate u){long total=u.getTotalBytes();if(total>0)say("กำลังส่ง/รับ "+Math.min(100,100*u.getBytesTransferred()/total)+"%");}
+ 
  private void begin(boolean send){if(!permitted()){requestPermissions(required(),1);say("อนุญาตสิทธิ์ แล้วกดเลือกโหมดอีกครั้ง");return;}reset("");sender=send;started=true;
   if(send)nearby.startDiscovery(SERVICE,discovery,new DiscoveryOptions.Builder().setStrategy(Strategy.P2P_POINT_TO_POINT).build()).addOnSuccessListener(v->say("ค้นหาเครื่องรับ…")).addOnFailureListener(e->say("ค้นหาไม่ได้: "+e.getMessage()));
   else nearby.startAdvertising("AirSync receiver",SERVICE,life,new AdvertisingOptions.Builder().setStrategy(Strategy.P2P_POINT_TO_POINT).build()).addOnSuccessListener(v->say("รอเครื่องส่ง…")).addOnFailureListener(e->say("เปิดรับไม่ได้: "+e.getMessage()));
@@ -68,31 +82,66 @@ public class PhoneActivity extends ComponentActivity implements MessageClient.On
   public void onConnectionResult(String id,ConnectionResolution result){if(!started||!id.equals(pending)){nearby.disconnectFromEndpoint(id);return;}if(result.getStatus().isSuccess()){peer=id;pending=null;nearby.stopAdvertising();nearby.stopDiscovery();say(sender?"จับคู่แล้ว กำมือหลังเลือกรูป":"จับคู่แล้ว รอเครื่องส่งหยิบรูป");}else reset("จับคู่ไม่สำเร็จ");}
   public void onDisconnected(String id){if(id.equals(peer)||id.equals(pending))reset("การเชื่อมต่อสิ้นสุด");}
  };
- private void reset(String s){started=false;peer=null;pending=null;held=null;offered=false;incomingOffer=false;receiving=false;outgoing=-1;incoming.clear();nearby.stopAdvertising();nearby.stopDiscovery();nearby.stopAllEndpoints();if(!s.isEmpty())say(s);}
- private void control(String value){if(peer!=null)nearby.sendPayload(peer,Payload.fromBytes(value.getBytes(StandardCharsets.UTF_8))).addOnFailureListener(e->reset("ส่งคำสั่งไม่สำเร็จ"));}
- private void gesture(GestureGate.Event e){if(peer==null){say("จับคู่เครื่องก่อน");return;}
-  if(e==GestureGate.Event.GRAB&&sender){if(selected==null||offered||outgoing!=-1)return;held=selected;offered=true;control("OFFER");say("หยิบรูปแล้ว รอเครื่องรับแบมือ");}
-  if(e==GestureGate.Event.RELEASE&&!sender&&incomingOffer&&!receiving){receiving=true;incomingOffer=false;control("REQUEST");say("กำลังรับรูป…");}
+ private void reset(String s){epoch++;started=false;peer=null;pending=null;held=null;offered=false;incomingOffer=false;receiving=false;preparing=false;awaitingAck=false;saving=false;offerId=null;receiveId=null;outgoing=-1;for(Payload p:incoming.values()){try{p.asFile().close();}catch(Exception ignored){}}incoming.clear();nearby.stopAdvertising();nearby.stopDiscovery();nearby.stopAllEndpoints();deleteStaged();if(!s.isEmpty())say(s);}
+ private void gesture(GestureGate.Event e){
+  if(peer==null){say("จับคู่เครื่องก่อน");return;}
+  if(e==GestureGate.Event.GRAB&&sender){
+   if(selected==null){say("กรุณาเลือกไฟล์");return;}
+   if(preparing||offered||awaitingAck||outgoing!=-1)return;
+   preparing=true;Uri uri=selected;String id=UUID.randomUUID().toString();int session=epoch;String name=displayName(uri);String type=getContentResolver().getType(uri);String mime=type==null?"application/octet-stream":type;
+   say("กำลังเตรียมไฟล์…");
+   files.execute(()->{File f=null;try{
+    f=File.createTempFile("send_",".tmp",getCacheDir());
+    FileCheck.Digest digest;try(InputStream in=getContentResolver().openInputStream(uri);OutputStream out=new FileOutputStream(f)){if(in==null)throw new IOException("unreadable");digest=FileCheck.copy(in,out,LIMIT);}
+    JSONObject m=msg("OFFER",id);m.put("name",name);m.put("mime",mime);m.put("size",digest.size);m.put("sha256",digest.sha256);
+    File ready=f;runOnUiThread(()->{if(session!=epoch||peer==null){ready.delete();return;}preparing=false;staged=ready;offerId=id;offered=true;control(m);timeout(id);say("รอเครื่องรับยืนยัน: "+name);});
+   }catch(Exception ex){if(f!=null)f.delete();runOnUiThread(()->{if(session==epoch){preparing=false;say("เตรียมไฟล์ไม่ได้ (จำกัด 100 MB)");}});}});
+  }
+  if(e==GestureGate.Event.RELEASE&&!sender&&incomingOffer&&!receiving&&!saving){receiving=true;incomingOffer=false;control(msg("REQUEST",receiveId));say("กำลังรับไฟล์…");}
  }
- private void sendHeld(){if(!sender||!offered||held==null||peer==null)return;offered=false;Uri uri=held;held=null;
-  try{ParcelFileDescriptor fd=getContentResolver().openFileDescriptor(uri,"r");if(fd==null)throw new IOException();long size=fd.getStatSize();if(size<0||size>LIMIT){fd.close();control("ERROR");say("ไฟล์ต้องมีขนาดไม่เกิน 50 MB และทราบขนาด");return;}
-   Payload p=Payload.fromFile(fd);outgoing=p.getId();nearby.sendPayload(peer,p).addOnFailureListener(e->{outgoing=-1;control("ERROR");say("ส่งไฟล์ไม่ได้");});say("กำลังส่งรูปต้นฉบับ…");
-  }catch(Exception e){control("ERROR");say("อ่านไฟล์ไม่ได้");}}
+ private void sendHeld(){
+  if(!sender||!offered||staged==null||peer==null)return;offered=false;
+  try{Payload p=Payload.fromFile(staged);outgoing=p.getId();awaitingAck=true;String id=offerId;
+   nearby.sendPayload(peer,p).addOnFailureListener(e->{if(id.equals(offerId)){control(msg("ERROR",id));reset("ส่งไฟล์ไม่ได้");}});say("กำลังส่งไฟล์…");
+  }catch(Exception e){control(msg("ERROR",offerId));reset("อ่านไฟล์ไม่ได้");}
+ }
  private final PayloadCallback payloads=new PayloadCallback(){
-  public void onPayloadReceived(String id,Payload p){if(!id.equals(peer))return;if(p.getType()==Payload.Type.BYTES){String text=new String(p.asBytes(),StandardCharsets.UTF_8);if("OFFER".equals(text)&&!sender&&!receiving){incomingOffer=true;say("มีรูปพร้อมรับ: กำมือแล้วแบมือ");}else if("REQUEST".equals(text))sendHeld();else if("ERROR".equals(text)){receiving=false;incomingOffer=false;say("เครื่องส่งอ่านไฟล์ไม่ได้");}}
-   else if(p.getType()==Payload.Type.FILE){if(!sender&&receiving&&incoming.isEmpty())incoming.put(p.getId(),p);else nearby.cancelPayload(p.getId());}}
-  public void onPayloadTransferUpdate(String id,PayloadTransferUpdate u){if(!id.equals(peer))return;long key=u.getPayloadId();if(key==outgoing){if(u.getStatus()==PayloadTransferUpdate.Status.SUCCESS){outgoing=-1;say("ส่งสำเร็จ");}else if(u.getStatus()!=PayloadTransferUpdate.Status.IN_PROGRESS){outgoing=-1;say("ส่งไม่สำเร็จ");}return;}
-   if(!incoming.containsKey(key))return;if(u.getBytesTransferred()>LIMIT||u.getTotalBytes()>LIMIT){nearby.cancelPayload(key);incoming.remove(key);receiving=false;say("ไฟล์เกินขนาด");return;}
-   if(u.getStatus()==PayloadTransferUpdate.Status.SUCCESS){Payload p=incoming.remove(key);receiving=false;files.execute(()->save(p));}else if(u.getStatus()!=PayloadTransferUpdate.Status.IN_PROGRESS){incoming.remove(key);receiving=false;say("รับไม่สำเร็จ");}}
+  public void onPayloadReceived(String id,Payload p){if(!id.equals(peer))return;
+   if(p.getType()==Payload.Type.BYTES){try{
+    JSONObject m=new JSONObject(new String(p.asBytes(),StandardCharsets.UTF_8));String kind=m.getString("kind"),token=m.getString("id");UUID.fromString(token);
+    if("OFFER".equals(kind)&&!sender&&!receiving&&!saving&&!incomingOffer){
+     long size=m.getLong("size");String hash=m.getString("sha256");if(size<0||size>LIMIT||!hash.matches("[0-9a-f]{64}")){control(msg("ERROR",token));return;}
+     receiveId=token;expectedName=FileCheck.safeName(m.getString("name"));expectedMime=m.optString("mime","application/octet-stream");if(!expectedMime.matches("[A-Za-z0-9!#$&^_.+\\-]+/[A-Za-z0-9!#$&^_.+\\-]+"))expectedMime="application/octet-stream";
+     expectedSize=size;expectedHash=hash;incomingOffer=true;fileLabel.setText(expectedName+" • "+size+" bytes");timeout(token);say("มีไฟล์พร้อมรับ: กดรับไฟล์ หรือกำมือแล้วแบมือ");
+    }else if("REQUEST".equals(kind)&&token.equals(offerId))sendHeld();
+    else if("ACK".equals(kind)&&sender&&awaitingAck&&token.equals(offerId)){awaitingAck=false;outgoing=-1;offerId=null;deleteStaged();say("ส่งสำเร็จ: เครื่องรับตรวจสอบและบันทึกไฟล์แล้ว");}
+    else if("ERROR".equals(kind)&&(token.equals(offerId)||token.equals(receiveId)))reset("อีกเครื่องรายงานข้อผิดพลาด");
+   }catch(Exception ex){say("ข้อมูลการส่งไม่ถูกต้อง");}}
+   else if(p.getType()==Payload.Type.FILE){if(!sender&&receiving&&!saving&&incoming.isEmpty())incoming.put(p.getId(),p);else{nearby.cancelPayload(p.getId());try{p.asFile().close();}catch(Exception ignored){}}}
+  }
+  public void onPayloadTransferUpdate(String id,PayloadTransferUpdate u){if(!id.equals(peer))return;long key=u.getPayloadId();
+   if(key==outgoing){if(u.getStatus()==PayloadTransferUpdate.Status.SUCCESS){outgoing=-1;say("ส่งข้อมูลแล้ว รอเครื่องรับตรวจสอบ…");}else if(u.getStatus()==PayloadTransferUpdate.Status.IN_PROGRESS)progress(u);else reset("ส่งไม่สำเร็จ");return;}
+   if(!incoming.containsKey(key))return;
+   if(u.getBytesTransferred()>LIMIT||u.getTotalBytes()>LIMIT){nearby.cancelPayload(key);reset("ไฟล์เกิน 100 MB");return;}
+   if(u.getStatus()==PayloadTransferUpdate.Status.SUCCESS){Payload p=incoming.remove(key);receiving=false;saving=true;int session=epoch;String token=receiveId,name=expectedName,mime=expectedMime,hash=expectedHash;long size=expectedSize;files.execute(()->save(p,session,token,name,mime,hash,size));}
+   else if(u.getStatus()==PayloadTransferUpdate.Status.IN_PROGRESS)progress(u);
+   else reset("รับไม่สำเร็จ");
+  }
  };
- private void save(Payload p){File temp=null;Uri output=null;try{
-  temp=File.createTempFile("air", ".tmp",getCacheDir());Uri source=p.asFile().asUri();InputStream stream=source!=null?getContentResolver().openInputStream(source):new ParcelFileDescriptor.AutoCloseInputStream(p.asFile().asParcelFileDescriptor());
-  try(InputStream in=stream;OutputStream out=new FileOutputStream(temp)){if(in==null)throw new IOException();byte[] buf=new byte[32768];long size=0;for(int n;(n=in.read(buf))!=-1;){size+=n;if(size>LIMIT)throw new IOException();out.write(buf,0,n);}}
-  BitmapFactory.Options opt=new BitmapFactory.Options();opt.inJustDecodeBounds=true;BitmapFactory.decodeFile(temp.getPath(),opt);if(opt.outWidth<1||opt.outHeight<1||opt.outMimeType==null)throw new IOException("not image");String mime=opt.outMimeType;String ext=android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(mime);if(ext==null)ext="img";
-  ContentValues v=new ContentValues();v.put(MediaStore.Images.Media.DISPLAY_NAME,"AirSync_"+System.currentTimeMillis()+"."+ext);v.put(MediaStore.Images.Media.MIME_TYPE,mime);v.put(MediaStore.Images.Media.RELATIVE_PATH,"Pictures/AirSync");v.put(MediaStore.Images.Media.IS_PENDING,1);output=getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI,v);if(output==null)throw new IOException();
-  try(InputStream in=new FileInputStream(temp);OutputStream out=getContentResolver().openOutputStream(output)){if(out==null)throw new IOException();byte[] buf=new byte[32768];for(int n;(n=in.read(buf))!=-1;)out.write(buf,0,n);}
-  v.clear();v.put(MediaStore.Images.Media.IS_PENDING,0);getContentResolver().update(output,v,null,null);Uri saved=output;runOnUiThread(()->{photo.setImageURI(saved);say("รับรูปแล้ว: Pictures/AirSync");});
- }catch(Exception e){if(output!=null)getContentResolver().delete(output,null,null);say("บันทึกรูปไม่สำเร็จ");}finally{if(temp!=null)temp.delete();}}
+ private void save(Payload p,int session,String token,String name,String mime,String hash,long size){Uri output=null;Uri source=null;
+  try{
+   source=p.asFile().asUri();
+   if(source==null)throw new IOException("missing payload URI");
+   boolean image=mime.startsWith("image/");
+   ContentValues v=new ContentValues();v.put(MediaStore.MediaColumns.DISPLAY_NAME,name);v.put(MediaStore.MediaColumns.MIME_TYPE,mime);v.put(MediaStore.MediaColumns.RELATIVE_PATH,image?"Pictures/AirSync":"Download/AirSync");v.put(MediaStore.MediaColumns.IS_PENDING,1);
+   output=getContentResolver().insert(image?MediaStore.Images.Media.EXTERNAL_CONTENT_URI:MediaStore.Downloads.EXTERNAL_CONTENT_URI,v);if(output==null)throw new IOException("no output");
+   FileCheck.Digest actual;try(InputStream in=getContentResolver().openInputStream(source);OutputStream out=getContentResolver().openOutputStream(output)){if(in==null||out==null)throw new IOException();actual=FileCheck.copy(in,out,LIMIT);}
+   if(actual.size!=size||!actual.sha256.equals(hash))throw new IOException("integrity mismatch");
+   v.clear();v.put(MediaStore.MediaColumns.IS_PENDING,0);if(getContentResolver().update(output,v,null,null)!=1)throw new IOException("publish failed");
+   Uri saved=output;runOnUiThread(()->{if(epoch!=session)return;saving=false;receiveId=null;if(image){try{photo.setImageURI(saved);}catch(Exception ignored){}}fileLabel.setText(name);control(msg("ACK",token));say("รับและตรวจสอบไฟล์สำเร็จ: "+(image?"Pictures/AirSync":"Download/AirSync"));});
+  }catch(Exception e){if(output!=null)try{getContentResolver().delete(output,null,null);}catch(Exception ignored){}runOnUiThread(()->{if(epoch==session){saving=false;receiveId=null;control(msg("ERROR",token));say("บันทึกหรือยืนยันความสมบูรณ์ไฟล์ไม่สำเร็จ");}});}
+  finally{try{p.asFile().close();}catch(Exception ignored){}if(source!=null)try{getContentResolver().delete(source,null,null);}catch(Exception ignored){}}
+ }
  private void startCamera(){if(cameraStarting||provider!=null)return;cameraStarting=true;
   try{recognizer=GestureRecognizer.createFromOptions(this,GestureRecognizer.GestureRecognizerOptions.builder().setBaseOptions(BaseOptions.builder().setModelAssetPath("gesture_recognizer.task").build()).setRunningMode(RunningMode.IMAGE).setNumHands(1).build());
    var future=ProcessCameraProvider.getInstance(this);future.addListener(()->{try{provider=future.get();Preview p=new Preview.Builder().build();p.setSurfaceProvider(preview.getSurfaceProvider());ImageAnalysis a=new ImageAnalysis.Builder().setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888).build();a.setAnalyzer(cameraExecutor,this::analyze);provider.bindToLifecycle(this,CameraSelector.DEFAULT_FRONT_CAMERA,p,a);say("กล้องพร้อม: แบมือแล้วกำเพื่อหยิบ");}catch(Exception e){provider=null;say("เปิดกล้องไม่ได้: "+e.getMessage());}finally{cameraStarting=false;}},getMainExecutor());

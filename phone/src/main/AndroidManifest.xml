@@ -12,10 +12,10 @@
  <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
  <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES" android:usesPermissionFlags="neverForLocation" />
  <uses-feature android:name="android.hardware.camera.front" android:required="false" />
- <application android:label="AirSync Lab" android:theme="@android:style/Theme.Material.NoActionBar" android:allowBackup="false">
+ <application android:label="AirSync Lab" android:theme="@android:style/Theme.Material.NoActionBar" android:enableOnBackInvokedCallback="true" android:allowBackup="false">
  <activity android:name=".PhoneActivity" android:exported="true">
  <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
- <intent-filter><action android:name="android.intent.action.SEND"/><category android:name="android.intent.category.DEFAULT"/><data android:mimeType="image/*"/></intent-filter>
+ <intent-filter><action android:name="android.intent.action.SEND"/><category android:name="android.intent.category.DEFAULT"/><data android:mimeType="*/*"/></intent-filter>
  </activity>
  </application>
 </manifest>

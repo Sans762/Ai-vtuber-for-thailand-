@@ -1,4 +1,4 @@
-name: Build AirSync Android and Wear OS
+name: Build AirSync phone
 on:
   workflow_dispatch:
   push:
@@ -15,12 +15,14 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v3
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
       - name: Android SDK
-        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$SDKMANAGER"
+          "$SDKMANAGER" 'platforms;android-35' 'build-tools;35.0.0'
       - name: Gesture model
         run: |
           mkdir -p phone/src/main/assets
@@ -28,14 +30,14 @@ jobs:
       - name: Test gesture state machine
         run: |
           mkdir -p /tmp/airtest
-          javac -d /tmp/airtest core/src/main/java/com/namo/airsync/GestureGate.java tests/GestureGateTest.java
+          javac -d /tmp/airtest core/src/main/java/com/namo/airsync/GestureGate.java core/src/main/java/com/namo/airsync/FileCheck.java tests/GestureGateTest.java tests/FileCheckTest.java
           java -cp /tmp/airtest GestureGateTest
-      - name: Assemble both apps
-        run: gradle :phone:assembleDebug :wear:assembleDebug --no-daemon --stacktrace
+          java -cp /tmp/airtest FileCheckTest
+      - name: Assemble phone app
+        run: gradle :phone:assembleDebug --no-daemon --stacktrace
       - uses: actions/upload-artifact@v4
         with:
-          name: AirSync-Lab-APKs
+          name: AirSync-Phone-APK
           path: |
             phone/build/outputs/apk/debug/*.apk
-            wear/build/outputs/apk/debug/*.apk
           if-no-files-found: error
